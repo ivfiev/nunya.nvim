@@ -3,6 +3,9 @@
 Manually encrypt and decrypt selections in Neovim. Intended for low-stakes
 personal notes. Requires Neovim 0.11+ with LuaJIT. No external dependencies.
 
+https://github.com/user-attachments/assets/80a499f5-3d99-4c0e-be4c-b1eeb0076945
+
+
 ## Installation
 
 ### lazy.nvim
