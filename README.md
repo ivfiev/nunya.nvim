@@ -1,117 +1,78 @@
-# Nunya
+# nunya.nvim
 
-Manually encrypt and decrypt selections in Neovim. Intended for low-stakes
-personal notes. Requires Neovim 0.11+ with LuaJIT. No external dependencies.
+Buffer content encryption.
+
+Vibe-coded in Lua for Neovim 0.11+ with LuaJIT. No external dependencies.
 
 https://github.com/user-attachments/assets/80a499f5-3d99-4c0e-be4c-b1eeb0076945
 
+## Install
 
-## Installation
-
-### lazy.nvim
-
-Add this local checkout to your plugin specs. Replace the path with the
-project root. Remove any separate runtime path or deferred loader for Nunya.
+Sample [lazy.nvim](https://github.com/folke/lazy.nvim) installation.
 
 ```lua
 {
-  "ivfiev/nunya.nvim",
-  cmd = "Nunya",
-}
+    "ivfiev/nunya.nvim",
+    cmd = "Nunya",
+    keys = { "<leader>np" },
+    config = function()
+        vim.keymap.set("n", "<leader>np", ":Nunya password ")
+        vim.keymap.set("x", "<leader>ne", ":Nunya encrypt<CR>", { silent = true })
+        vim.keymap.set("x", "<leader>nd", ":Nunya decrypt<CR>", { silent = true })
+        vim.keymap.set("n", "<leader>ne", "vip:Nunya encrypt<CR>", { silent = true })
+        vim.keymap.set("n", "<leader>nd", "va}:Nunya decrypt<CR>", { silent = true })
+    end,
+},
 ```
 
-lazy.nvim loads the plugin on demand. No settings are required.
+## Use
 
-### Other package managers
+| Command | What it does |
+| --- | --- |
+| `:Nunya password` | Prompts for a passphrase shared across buffers. |
+| `:Nunya encrypt` | Replaces a selection made with `v` or `V` with a `{nunya:…}` block. |
+| `:Nunya decrypt` | Restores the text. Press `va{` anywhere inside a block to select it first. |
+| `:Nunya clear` | Forgets the active passphrase and cached keys. Decrypted text stays in the buffer. |
 
-Install the project as a standard Neovim plugin. For native packages, place
-the checkout under `stdpath("data")/site/pack/local/start/nunya.nvim`.
-Neovim registers `:Nunya` when it loads the plugin. If you manually add the
-plugin to the runtime path after startup, call `require("nunya").setup()`.
+Keep the `'<,'>` range Neovim inserts in Visual mode. Press `gv` to reselect
+the result, or `u` to undo a quick peek. Rectangular selections are unsupported.
 
-### Try without installing
+**Re-encrypt before saving.** Nunya has no save hooks. Writing the buffer
+while a block is decrypted saves the plaintext, including when a plugin autosaves.
 
-From the project directory, start Neovim with the plugin loaded.
+## How it works
 
-```sh
-nvim --cmd 'set runtimepath^=.' notes.md
+Each block wraps at 100 characters. Inside the braces, the Base64 payload
+contains four fields in order.
+
+```text
+salt (16 bytes) | block ID (16 bytes) | ciphertext | authentication tag (32 bytes)
 ```
 
-## Usage
+- **Key derivation.** [PBKDF2-HMAC-SHA256](https://www.rfc-editor.org/rfc/rfc8018#section-5.2)
+  derives a 32-byte master key from the passphrase and salt in 600,000 iterations.
+  Open the note before setting the passphrase to prepare the first block’s key.
+  Nunya caches one key per salt across buffers.
+- **Encryption.** Each write gets a random block ID. Nunya uses it to derive
+  a fresh [ChaCha20](https://www.rfc-editor.org/rfc/rfc8439) key, so encrypting the
+  same text twice produces different blocks. A shared salt still links blocks.
+- **Verification.** Nunya checks the HMAC-SHA256 tag with a separate key
+  before decrypting. A wrong passphrase or damaged block leaves the buffer unchanged.
 
-1. Run `:Nunya password your phrase here` with a unique passphrase.
-   It applies to all buffers in this session. Omit the phrase for a hidden prompt.
-2. Select characters with `v` or whole lines with `V`. Type `:`, keep the
-   automatic `'<,'>` range, and enter `Nunya encrypt`.
-3. Check that the selection became a `{nunya:…}` block. Use `:write` to save.
-4. Put the cursor inside the block, press `va{` and run `:Nunya decrypt`.
-   A wrong phrase, incomplete selection or damaged block triggers a
-   `decryption failed` warning and leaves the buffer unchanged.
-5. After editing, select the plaintext and encrypt it again **before saving**.
-   If you only wanted to read it, press `u` immediately after decrypting.
+## Privacy
 
-The Base64 text wraps at 100 characters per line, including the opening
-`{nunya:` and closing `}`. The braces avoid Markdown link syntax.
-Use `gv` immediately after either operation to reselect the result.
-Rectangular selections are unsupported.
+Nunya is an unaudited implementation for low-stakes personal notes.
 
-Type `:Nunya ` with a trailing space and press Tab for native completion.
-With blink.cmp's command-line menu enabled, actions appear automatically.
-Visual ranges offer only `encrypt` and `decrypt`. Nunya never suggests passphrases.
+- `:Nunya password` uses a hidden prompt. The inline form, `:Nunya password my phrase`,
+  puts the phrase in command history, which ShaDa can save across sessions.
+  `:Nunya clear` leaves that history intact.
+- [Swap](https://neovim.io/doc/user/recover/) and [persistent undo](https://neovim.io/doc/user/undo/)
+  can retain plaintext. Run `:setlocal noswapfile noundofile` before decrypting
+  if you can forgo crash recovery and persistent undo for that buffer.
 
-## Passphrase history
-
-The inline form puts the phrase in command history in plain text. Use `q:`
-to browse previous commands. If [ShaDa](https://neovim.io/doc/user/options/#shada-:)
-saves command history, anyone with access to it can read the phrase across
-sessions. History entries can expire. Keep a separate copy if losing the
-notes would matter.
-
-The [hidden prompt](https://neovim.io/doc/user/vimfn/#inputsecret()) keeps
-the phrase out of history. `:Nunya clear` clears the active
-phrase and cached keys and leaves both history and decrypted text in place.
-
-## How encryption works
-
-1. Open your note and run `:Nunya password`. Nunya combines your passphrase
-   with the first block's salt, or a random salt for a new note. It derives
-   a 32-byte master key with 600,000 rounds of [PBKDF2-HMAC-SHA256](https://www.rfc-editor.org/rfc/rfc8018#section-5.2).
-2. Each encryption generates a random block ID. Nunya derives a fresh key
-   from the master key and ID, encrypts the selection with
-   [ChaCha20](https://www.rfc-editor.org/rfc/rfc8439), and uses a separate key
-   to compute an HMAC-SHA256 authentication tag.
-3. The Base64 payload contains the salt, block ID, encrypted text and tag.
-   Nunya checks the tag before decrypting. Only authenticated blocks can
-   supply a salt for new writes. Blocks sharing a salt are linkable.
-
-The plugin retains the passphrase and caches one master key per salt across
-buffers. Deriving each key takes about half a second on the test machine.
-If the first block fails authentication, Nunya waits until you encrypt to
-derive a fresh write key. Setting or clearing the phrase drops the old session.
-
-## Limits
-
-Nunya only edits the buffer. It never writes files, installs autocommands,
-or changes editor settings. Saving while text is decrypted writes plaintext.
-Check any autosave plugins. [Swap files](https://neovim.io/doc/user/recover/)
-and [persistent undo](https://neovim.io/doc/user/undo/) can also retain plaintext.
-To disable both for a buffer, run `:setlocal noswapfile noundofile` before
-working with plaintext. This gives up crash recovery and persistent undo for
-that buffer. Keep a backup and remember the passphrase. There is no reset.
-
-This Lua implementation has not been independently audited.
-
-## Test
-
-The Lua suite checks both directions against a fixed reference block.
+## Tests
 
 ```sh
-nvim --clean --headless -l tests/nunya.lua
-```
-
-The optional interoperability test exchanges freshly encrypted blocks in
-both directions. Only this test requires Python 3 and the OpenSSL CLI.
-
-```sh
-python3 tests/interop.py
+nvim --clean --headless -l tests/nunya.lua  # Includes a fixed reference block
+python3 tests/interop.py                   # Optional two-way check with Python and OpenSSL
 ```
