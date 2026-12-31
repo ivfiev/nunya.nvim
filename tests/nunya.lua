@@ -18,26 +18,30 @@ assert(vim.deep_equal(suggestions("'<,'>Nunya de"), { "decrypt" }))
 assert(#suggestions("Nunya password ") == 0)
 assert(#suggestions("Nunya password my Nunya p") == 0)
 
--- Independent fixture from Python hashlib/hmac and OpenSSL ChaCha20.
--- Salt and block ID are bytes 0..31. Covers a long HMAC key and multiple cipher blocks.
-local fixture = [=[{nunya:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh+9ACS483BZj7ON133WZAxPhycEoz0m2p3YNQYGTV3haTINVh2SC
-VtDLDFucNCFKk5Zt6qVXLVK+F1C0l0rYZNzxR0DKlo8R/pRAgDXM9zdA/JaxFrnsi/BDBu25sQO+9tbYvYQuSN/kvCdz1bJa3eX3
-rzZrJqhDBffdlFPJ0NjB3HkHlUlVsj2rQ==}]=]
+-- ChaCha-Daence vector for 33 bytes from https://github.com/riastradh/daence/blob/master/kat_chachadaence.exp
+local daence = require("nunya.daence")
+local key = string.char(unpack(vim.fn.range(0, 63)))
+local header = string.char(unpack(vim.fn.range(64, 79)))
+local message = string.char(unpack(vim.fn.range(80, 112)))
+local sealed = ("9976709c453c8f94e492efa770e3c221e08ea6a0e588d54e"
+  .. "227d2c0cdee408bce9d0532a3a3627010f11f2b2e47267e533e95aa3b2e71efb68"):gsub("..", function(hex)
+  return string.char(tonumber(hex, 16))
+end)
+assert(daence.encrypt(key, header, message) == sealed)
+assert(daence.decrypt(key, header, sealed) == message)
+assert(not daence.decrypt(key, header .. "x", sealed))
+assert(not daence.decrypt(key, header, sealed:sub(1, -2)))
+
+-- Independent fixture from tests/interop.py, with a long passphrase and salt bytes 0..15.
+local fixture = [=[{nunya:AAECAwQFBgcICQoLDA0OD0+WSBE9c/PHmGokW8S+Zb4gMXa1slO6YhghwpJGfK0XH+vU38jxF0SpljsVFDtZxyufD0Q3p
+Om/Vmhn+kx8F78uiN0SSbxTVCTJlZHn6eEpcORyYlHNEWBVAqfGbZoWl+dTos7G7TtrD26rzWAWGCAfy5OGT3dTeH5pAWPcfEXUr
+g==}]=]
 vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(fixture, "\n"))
 local reference = crypto.prepare(("x"):rep(80))
 local plaintext = ("sample document 📚\n"):rep(5)
+assert(crypto.encrypt(reference, plaintext) == fixture)
 assert(crypto.decrypt(reference, fixture) == plaintext)
-
--- The fixture supplies the salt. Fix only the block ID for this one encryption.
-local random = vim.uv.random
-vim.uv.random = function(size)
-  assert(size == 16)
-  return string.char(16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)
-end
-local ok, encrypted_fixture = pcall(crypto.encrypt, reference, plaintext)
-vim.uv.random = random
-assert(ok, encrypted_fixture)
-assert(encrypted_fixture == fixture)
+assert(crypto.decrypt(reference, crypto.encrypt(reference, "")) == "")
 
 vim.cmd("enew!")
 
@@ -87,6 +91,13 @@ run(":Nunya encrypt", "visual range")
 run("2G\022j:Nunya encrypt", "rectangular")
 assert(vim.deep_equal(buffer(), notes))
 
+-- A repeated range can refer to a column that no longer exists.
+vim.cmd("normal! gg0v4l\027")
+vim.cmd("normal! 0Cz\027")
+run(":'<,'>Nunya encrypt", "Select the text again")
+assert(buffer()[1] == "z")
+vim.cmd("silent edit!")
+
 run("2GV3j:Nunya encrypt")
 assert(calls == 1)
 local encrypted = buffer()
@@ -115,9 +126,12 @@ assert(vim.deep_equal(buffer(), encrypted) and not vim.bo.modified)
 vim.cmd("silent redo")
 run("gv:Nunya encrypt")
 local first = block(buffer())
-assert(first ~= block(encrypted))
+assert(first == block(encrypted))
+vim.cmd("silent write")
+assert(vim.deep_equal(vim.fn.readfile(path), encrypted))
 run("gv:Nunya decrypt")
 assert(vim.deep_equal(buffer(), notes))
+vim.api.nvim_buf_set_text(0, 1, 2, 1, 3, { "Q" })
 run("gv:Nunya encrypt")
 local second = block(buffer())
 assert(first ~= second and calls == before_setup + 1)
@@ -138,7 +152,19 @@ run("gg0vl:Nunya encrypt")
 assert(buffer()[1]:match("^{nunya:[%w+/=]+}β$"))
 run("gv:Nunya decrypt")
 assert(vim.deep_equal(buffer(), inline))
+-- Ending at column one includes the line break but none of the next line.
+run("gg0lvj0:Nunya encrypt")
+local joined = buffer()
+assert(#joined == 1 and joined[1]:match("^a{nunya:[%w+/=]+}cd🍋z$"))
+run("gv:Nunya decrypt")
+assert(vim.deep_equal(buffer(), inline))
+run("gv:Nunya encrypt")
+assert(vim.deep_equal(buffer(), joined))
 vim.o.selection = "inclusive"
+run("gg05lva{:Nunya decrypt", "gv would include adjacent text")
+assert(vim.deep_equal(buffer(), inline))
+vim.cmd("silent undo")
+assert(vim.deep_equal(buffer(), joined))
 
 local damaged = first:sub(1, 60) .. (first:sub(61, 61) == "A" and "B" or "A") .. first:sub(62)
 vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(damaged, "\n"))
@@ -148,13 +174,22 @@ run(":Nunya clear")
 run("V:Nunya decrypt", "Nunya password")
 local cleared = calls
 local invalid = "[" .. fixture:sub(2, -2) .. "]"
-vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(invalid .. "\ninline " .. first .. "\n" .. fixture, "\n"))
+-- Find the first valid block even with a malformed prefix and a tightly wrapped salt.
+local prefix = "📚 {nunya:bad} inline "
+local wrapped = "{nunya:" .. first:sub(8, -2):gsub("\n", ""):gsub("....", "%0\n") .. "}"
+vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(prefix .. wrapped .. " suffix\n" .. fixture, "\n"))
+vim.cmd("normal! G")
+local cursor = vim.api.nvim_win_get_cursor(0)
 local session = crypto.prepare("test phrase")
+assert(vim.deep_equal(vim.api.nvim_win_get_cursor(0), cursor))
 assert(calls == cleared + 1)
+assert(crypto.encrypt(session, block(notes)) == first)
 assert(not crypto.decrypt(session, invalid))
-assert(crypto.decrypt(session, second) and calls == cleared + 1)
+assert(crypto.decrypt(session, second) == block(notes):gsub("question", "Question", 1))
+assert(calls == cleared + 1)
 assert(not crypto.decrypt(session, fixture) and calls == cleared + 2)
 assert(not crypto.decrypt(session, fixture) and calls == cleared + 2)
+assert(crypto.encrypt(session, block(notes)) == first)
 
 -- Don't reuse the salt from an unauthenticated block for new writes.
 vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.split(damaged, "\n"))
@@ -162,7 +197,9 @@ local mismatch = crypto.prepare("test phrase")
 assert(not mismatch.salt and calls == cleared + 3)
 local fresh = crypto.encrypt(mismatch, "new note")
 assert(mismatch.salt ~= session.salt and calls == cleared + 4)
+assert(crypto.encrypt(mismatch, "new note") == fresh)
 assert(crypto.decrypt(mismatch, fresh) == "new note")
+assert(crypto.encrypt(session, "new note") ~= fresh)
 
 -- One file, one passphrase, two distinct salts. Start with either salt.
 local mixed = vim.fn.tempname()
@@ -184,6 +221,9 @@ for _, order in ipairs({ { 1, 2, 3, 4 }, { 2, 1, 4, 3 } }) do
     end
     run(row .. "G0llva{:Nunya decrypt")
     assert(buffer()[row] == plain[row])
+    run("gv:Nunya encrypt")
+    assert(buffer()[row] == blocks[row])
+    run("gv:Nunya decrypt")
     assert(calls == expected)
   end
   assert(vim.deep_equal(buffer(), plain))

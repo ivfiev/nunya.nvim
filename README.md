@@ -16,7 +16,7 @@ Sample [lazy.nvim](https://github.com/folke/lazy.nvim) installation.
     cmd = "Nunya",
     keys = { "<leader>np" },
     config = function()
-        vim.keymap.set("n", "<leader>np", ":Nunya password ")
+        vim.keymap.set("n", "<leader>np", "<Cmd>Nunya password<CR>")
         vim.keymap.set("x", "<leader>ne", ":Nunya encrypt<CR>", { silent = true })
         vim.keymap.set("x", "<leader>nd", ":Nunya decrypt<CR>", { silent = true })
         vim.keymap.set("n", "<leader>ne", "vip:Nunya encrypt<CR>", { silent = true })
@@ -37,32 +37,42 @@ Sample [lazy.nvim](https://github.com/folke/lazy.nvim) installation.
 Keep the `'<,'>` range Neovim inserts in Visual mode. Press `gv` to reselect
 the result, or `u` to undo a quick peek. Rectangular selections are unsupported.
 
+Use `gv:Nunya encrypt` after decrypting an unchanged block to restore the same
+bytes and keep Git diffs clean. If Nunya warns that `gv` would include adjacent
+text, press `u` immediately to restore the block. For blocks with different
+salts, finish one round trip before decrypting the next block.
+
 **Re-encrypt before saving.** Nunya has no save hooks. Writing the buffer
 while a block is decrypted saves the plaintext, including when a plugin autosaves.
 
 ## How it works
 
 Each block wraps at 100 characters. Inside the braces, the Base64 payload
-contains four fields in order.
+contains three fields in order.
 
 ```text
-salt (16 bytes) | block ID (16 bytes) | ciphertext | authentication tag (32 bytes)
+public salt (16 bytes) | authentication tag (24 bytes) | ciphertext
 ```
 
+- **Salt.** When you set the passphrase, Nunya tries to authenticate the first
+  block in the buffer. It uses the most recently authenticated block’s salt
+  for writes across buffers. If none has been authenticated, it generates a
+  random salt for the session.
 - **Key derivation.** [PBKDF2-HMAC-SHA256](https://www.rfc-editor.org/rfc/rfc8018#section-5.2)
   derives a 32-byte master key from the passphrase and salt in 600,000 iterations.
-  Open the note before setting the passphrase to prepare the first block’s key.
-  Nunya caches one key per salt across buffers.
-- **Encryption.** Each write gets a random block ID. Nunya uses it to derive
-  a fresh [ChaCha20](https://www.rfc-editor.org/rfc/rfc8439) key, so encrypting the
-  same text twice produces different blocks. A shared salt still links blocks.
-- **Verification.** Nunya checks the HMAC-SHA256 tag with a separate key
-  before decrypting. A wrong passphrase or damaged block leaves the buffer unchanged.
+  [HKDF-Expand](https://www.rfc-editor.org/rfc/rfc5869#section-2.3) with SHA-256
+  expands it to a 64-byte key, cached per salt.
+- **Encryption.** [ChaCha-Daence](https://github.com/riastradh/daence) produces
+  the same block for the same text, passphrase and salt. Nunya authenticates
+  the text and the `nunya:` prefix plus salt before changing the buffer.
+  A wrong passphrase or damaged block leaves the buffer unchanged.
 
 ## Privacy
 
 Nunya is an unaudited implementation for low-stakes personal notes.
 
+- Anyone who can read the file or Git history can see which blocks share a salt
+  and spot repeated text encrypted with the same passphrase and salt.
 - `:Nunya password` uses a hidden prompt. The inline form, `:Nunya password my phrase`,
   puts the phrase in command history, which ShaDa can save across sessions.
   `:Nunya clear` leaves that history intact.
@@ -74,5 +84,5 @@ Nunya is an unaudited implementation for low-stakes personal notes.
 
 ```sh
 nvim --clean --headless -l tests/nunya.lua  # Includes a fixed reference block
-python3 tests/interop.py                   # Optional two-way check with Python and OpenSSL
+python3 tests/interop.py                   # Optional check with Python and OpenSSL 3+
 ```

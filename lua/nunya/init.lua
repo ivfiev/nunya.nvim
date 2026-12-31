@@ -39,13 +39,25 @@ local function nunya(opts)
     return warn("Select text without virtual spaces")
   end
 
-  -- getregionpos handles inclusive/exclusive selections and multibyte endpoints.
-  local region = vim.fn.getregionpos(first, last, { type = mode, bounds = true })
-  local stop = region[#region][2]
-  local row, col = first[2] - 1, first[3] - 1
-  local end_row, end_col = stop[2] - 1, stop[3]
-  if row == end_row and col > end_col then
-    return warn("Select text with v or V")
+  local selection = vim.o.selection
+  local row, end_row = first[2] - 1, last[2] - 1
+  local col, end_col = 0, -1
+  if mode == "v" then
+    -- Visual marks can outlive the text when a line is shortened.
+    if first[3] > vim.fn.col({ first[2], "$" }) or last[3] > vim.fn.col({ last[2], "$" }) then
+      return warn("Select the text again with v or V")
+    end
+    col = first[3] - 1
+    if selection == "exclusive" and (row ~= end_row or first[3] ~= last[3]) then
+      -- An exclusive end at column one includes the preceding newline.
+      end_col = last[3] - 1
+    else
+      -- Only the final character needs expanding to its full byte length.
+      end_col = vim.fn.getregionpos(last, last, { exclusive = false })[1][2][3]
+    end
+    if row == end_row and col > end_col then
+      return warn("Select text with v or V")
+    end
   end
   local lines = vim.api.nvim_buf_get_text(0, row, col, end_row, end_col, {})
   local transform = require("nunya.crypto")[opts.args]
@@ -59,12 +71,23 @@ local function nunya(opts)
   -- Keep gv on the entire replacement, even when one block expands to many lines.
   local tail = replacement[#replacement]
   local offset = #tail
-  if mode == "v" and vim.o.selection ~= "exclusive" and #tail > 0 then
+  if mode == "v" and selection ~= "exclusive" and #tail > 0 then
     offset = vim.fn.byteidx(tail, vim.fn.strchars(tail, 1) - 1)
   end
+  local last_line = row + #replacement
   local last_col = (#replacement == 1 and col or 0) + offset
   vim.fn.setpos("'<", { 0, row + 1, col + 1, 0 })
-  vim.fn.setpos("'>", { 0, row + #replacement, last_col + 1, 0 })
+  vim.fn.setpos("'>", { 0, last_line, last_col + 1, 0 })
+
+  if mode == "v" and opts.args == "decrypt" then
+    -- Some inline boundaries cannot be represented by Visual marks.
+    local includes_prefix = selection == "old" and col > 0 and replacement[1] == ""
+    local includes_suffix = tail == "" and (result == "" or selection ~= "exclusive")
+      and last_col + 1 < vim.fn.col({ last_line, "$" })
+    if includes_prefix or includes_suffix then
+      warn("gv would include adjacent text. Use u to restore the original block")
+    end
+  end
 end
 
 local function complete(lead, line, pos)
