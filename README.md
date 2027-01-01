@@ -1,14 +1,15 @@
 # nunya.nvim
 
-Encrypt selected text in personal notes while leaving the rest of the file readable.
+Buffer content encryption.
 
 Vibe-coded in Lua for Neovim 0.11+ with LuaJIT. No external dependencies.
 
 > **For low-stakes notes only.** Nunya aims to keep selected text private
 > if someone gets a copy of your files. The Lua cryptography is unaudited.
-> Use a dedicated secret manager for passwords and private keys.
 
-https://github.com/user-attachments/assets/80a499f5-3d99-4c0e-be4c-b1eeb0076945
+<br>
+
+https://github.com/user-attachments/assets/8b760439-7a3a-481c-8bfb-2335e460d02c
 
 ## Install
 
@@ -18,14 +19,15 @@ Sample [lazy.nvim](https://github.com/folke/lazy.nvim) installation.
 {
     "ivfiev/nunya.nvim",
     cmd = "Nunya",
-    keys = { "<leader>np" },
-    config = function()
-        vim.keymap.set("n", "<leader>np", "<Cmd>Nunya password<CR>")
-        vim.keymap.set("x", "<leader>ne", ":Nunya encrypt<CR>", { silent = true })
-        vim.keymap.set("x", "<leader>nd", ":Nunya decrypt<CR>", { silent = true })
-        vim.keymap.set("n", "<leader>ne", "vip:Nunya encrypt<CR>", { silent = true })
-        vim.keymap.set("n", "<leader>nd", "va}:Nunya decrypt<CR>", { silent = true })
-    end,
+    keys = {
+        { "<leader>np", "<Cmd>Nunya password<CR>", desc = "Nunya: Set passphrase" },
+        { "<leader>nr", "<Cmd>Nunya remember<CR>", desc = "Nunya: Remember passphrase" },
+        { "<leader>nf", "<Cmd>Nunya forget<CR>", desc = "Nunya: Forget passphrase" },
+        { "<leader>ne", ":Nunya encrypt<CR>", mode = "x", silent = true, desc = "Nunya: Encrypt selection" },
+        { "<leader>nd", ":Nunya decrypt<CR>", mode = "x", silent = true, desc = "Nunya: Decrypt selection" },
+        { "<leader>ne", "vip:Nunya encrypt<CR>", silent = true, desc = "Nunya: Encrypt paragraph" },
+        { "<leader>nd", "va}:Nunya decrypt<CR>", silent = true, desc = "Nunya: Decrypt block" },
+    },
 },
 ```
 
