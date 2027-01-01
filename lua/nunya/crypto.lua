@@ -4,12 +4,16 @@ local sha256 = require("nunya.sha256")
 -- {nunya:base64(salt[16] || tag[24] || ciphertext)}
 local M = {}
 
-local function key_for(session, salt)
+local function key_for(session, salt, timing)
   if not session.keys[salt] then
+    local start = timing and vim.uv.hrtime()
     local master = sha256.pbkdf2(session.phrase, salt, 600000)
     -- HKDF-Expand (RFC 5869) to the 64-byte ChaCha-Daence key.
     local first = sha256.hmac(master, "nunya:daence\1")
     session.keys[salt] = first .. sha256.hmac(master, first .. "nunya:daence\2")
+    if timing then
+      timing.key_ms = (timing.key_ms or 0) + (vim.uv.hrtime() - start) / 1e6
+    end
   end
   return session.keys[salt]
 end
@@ -25,9 +29,9 @@ local function decode(encoded)
   end
 end
 
-local function open(session, raw)
+local function open(session, raw, timing)
   local salt = raw:sub(1, 16)
-  local text = daence.decrypt(key_for(session, salt), "nunya:" .. salt, raw:sub(17))
+  local text = daence.decrypt(key_for(session, salt, timing), "nunya:" .. salt, raw:sub(17))
   if text then
     -- The next write uses the salt of the last successfully opened block.
     session.salt = salt
@@ -55,23 +59,23 @@ local function first_block()
   end
 end
 
-function M.prepare(phrase)
+function M.prepare(phrase, timing)
   local session = { phrase = phrase, keys = {} }
   local raw = first_block()
   if raw then
     -- On a mismatch, defer deriving a fresh write key until encryption.
-    open(session, raw)
+    open(session, raw, timing)
   else
     session.salt = assert(vim.uv.random(16))
-    key_for(session, session.salt)
+    key_for(session, session.salt, timing)
   end
   return session
 end
 
-function M.encrypt(session, text)
+function M.encrypt(session, text, timing)
   session.salt = session.salt or assert(vim.uv.random(16))
   local salt = session.salt
-  local sealed = daence.encrypt(key_for(session, salt), "nunya:" .. salt, text)
+  local sealed = daence.encrypt(key_for(session, salt, timing), "nunya:" .. salt, text)
   local block = "{nunya:" .. vim.base64.encode(salt .. sealed) .. "}"
   local lines = {}
   for i = 1, #block, 100 do
@@ -80,10 +84,10 @@ function M.encrypt(session, text)
   return table.concat(lines, "\n")
 end
 
-function M.decrypt(session, block)
+function M.decrypt(session, block, timing)
   local raw = decode(block:match("^{nunya:([%w+/=%s]+)}$"))
   if raw then
-    return open(session, raw)
+    return open(session, raw, timing)
   end
 end
 

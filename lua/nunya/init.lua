@@ -7,12 +7,16 @@ end
 
 local function nunya(opts)
   local action, inline = opts.args:match("^(%S+)%s*(.*)$")
+  local timing = opts.smods.verbose > 0 and {} or nil
   if action == "password" then
     local input = inline ~= "" and inline or vim.fn.inputsecret("Nunya passphrase: ")
     if input == "" then
       return warn("Passphrase unchanged")
     end
-    manual = require("nunya.crypto").prepare(input)
+    manual = require("nunya.crypto").prepare(input, timing)
+    if timing then
+      vim.notify(("[Nunya] Key derived in %.2f ms"):format(timing.key_ms))
+    end
     return
   elseif opts.args == "clear" then
     manual, saved = nil, {}
@@ -45,6 +49,7 @@ local function nunya(opts)
     return warn("Use password, remember, forget, status, clear, encrypt or decrypt")
   end
 
+  local start = timing and vim.uv.hrtime()
   local session = manual
   if not session then
     local dir, phrase, err = require("nunya.credentials").lookup()
@@ -53,7 +58,7 @@ local function nunya(opts)
     end
     session = saved[dir]
     if not session or session.phrase ~= phrase then
-      session = require("nunya.crypto").prepare(phrase)
+      session = require("nunya.crypto").prepare(phrase, timing)
       saved[dir] = session
     end
   end
@@ -94,12 +99,19 @@ local function nunya(opts)
   end
   local lines = vim.api.nvim_buf_get_text(0, row, col, end_row, end_col, {})
   local transform = require("nunya.crypto")[opts.args]
-  local result = transform(session, table.concat(lines, "\n"))
+  local text = table.concat(lines, "\n")
+  local result = transform(session, text, timing)
   if not result then
     return warn("decryption failed")
   end
   local replacement = vim.split(result, "\n", { plain = true })
   vim.api.nvim_buf_set_text(0, row, col, end_row, end_col, replacement)
+  if timing then
+    local elapsed = (vim.uv.hrtime() - start) / 1e6
+    local verb = action == "encrypt" and "Encrypted" or "Decrypted"
+    local key = timing.key_ms and ("%.2f ms key derivation"):format(timing.key_ms) or "cached key"
+    vim.notify(("[Nunya] %s %d B → %d B in %.2f ms (%s)"):format(verb, #text, #result, elapsed, key))
+  end
 
   -- Keep gv on the entire replacement, even when one block expands to many lines.
   local tail = replacement[#replacement]

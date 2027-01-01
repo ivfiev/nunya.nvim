@@ -51,6 +51,11 @@ Keep the `'<,'>` range Neovim inserts in Visual mode. For a quick peek, press
 on the unchanged text before decrypting another block. If Nunya warns that
 `gv` would include adjacent text, use `u` instead.
 
+Use `:verbose Nunya password` to time key derivation. In Visual mode,
+`:'<,'>verbose Nunya encrypt` and `:'<,'>verbose Nunya decrypt` show
+the input and output byte counts, total time and either the time spent
+deriving keys or a cache hit. Credentials/plaintext are not logged.
+
 ## Saved passphrases
 
 The optional `:Nunya remember` command writes **plaintext passphrases** to
