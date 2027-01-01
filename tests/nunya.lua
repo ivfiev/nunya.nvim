@@ -1,5 +1,6 @@
 -- Run from the project root with nvim --clean --headless -l tests/nunya.lua
-vim.opt.runtimepath:prepend(".")
+vim.opt.runtimepath:prepend(vim.fn.getcwd())
+vim.env.XDG_STATE_HOME = vim.fn.tempname()
 local nunya = require("nunya")
 nunya.setup()
 assert(vim.fn.exists(":Nunya") == 2)
@@ -13,6 +14,9 @@ end
 
 assert(vim.deep_equal(suggestions("Nunya p"), { "password" }))
 assert(vim.deep_equal(suggestions("Nunya c"), { "clear" }))
+assert(vim.deep_equal(suggestions("Nunya r"), { "remember" }))
+assert(vim.deep_equal(suggestions("Nunya f"), { "forget" }))
+assert(vim.deep_equal(suggestions("Nunya s"), { "status" }))
 assert(vim.deep_equal(suggestions("'<,'>Nunya "), { "encrypt", "decrypt" }))
 assert(vim.deep_equal(suggestions("'<,'>Nunya de"), { "decrypt" }))
 assert(#suggestions("Nunya password ") == 0)
@@ -54,14 +58,18 @@ sha256.pbkdf2 = function(phrase, salt, iterations)
   return derive(phrase, salt, iterations)
 end
 
-local warning
+local warning, info
 vim.notify = function(message, level)
+  if not level then
+    info = message
+    return
+  end
   assert(level == vim.log.levels.WARN)
   warning = message
 end
 
 local function run(keys, expected_warning)
-  warning = nil
+  warning, info = nil, nil
   vim.api.nvim_feedkeys(keys .. "\r", "ntx", false)
   if expected_warning then
     assert(warning and warning:find(expected_warning, 1, true), warning or "missing warning")
@@ -230,4 +238,86 @@ for _, order in ipairs({ { 1, 2, 3, 4 }, { 2, 1, 4, 3 } }) do
 end
 vim.cmd("bwipeout!")
 vim.fn.delete(mixed)
+
+-- Persistence is opt-in. Save by global :cd, resolve by the file's ancestors.
+local store = vim.fs.joinpath(vim.fn.stdpath("state"), "nunya", "nunya.json")
+assert(not vim.uv.fs_stat(store))
+local original = vim.fn.getcwd(-1, -1)
+local root = vim.fn.tempname()
+local project = root .. "/project notes"
+local child = project .. "/nested"
+vim.fn.mkdir(child, "p")
+vim.cmd.cd(root)
+vim.cmd.tcd(project)
+vim.cmd.lcd(child)
+vim.cmd.edit(child .. "/note.txt")
+run(":Nunya clear")
+run(":Nunya remember", "Nunya password")
+run(":Nunya password\rroot=phrase")
+run(":Nunya remember")
+local function entries()
+  return vim.json.decode(table.concat(vim.fn.readfile(store), "\n"))
+end
+local root_key = vim.fs.normalize(vim.uv.fs_realpath(root))
+local project_key = vim.fs.normalize(vim.uv.fs_realpath(project))
+assert(vim.deep_equal(entries(), { [root_key] = "root=phrase" }))
+if vim.fn.has("win32") == 0 then
+  assert(vim.fn.getfperm(store) == "rw-------")
+  assert(vim.fn.getfperm(vim.fs.dirname(store)) == "rwx------")
+end
+run(":Nunya password\rproject phrase")
+run(":Nunya remember", "already saved")
+assert(entries()[root_key] == "root=phrase")
+vim.cmd.cd(project)
+run(":Nunya remember")
+assert(entries()[project_key] == "project phrase")
+
+-- The manual session wins until cleared. A saved session stays scoped to its directory.
+vim.api.nvim_buf_set_name(0, root .. "/outside-project.txt")
+run(":Nunya status")
+assert(info:find("manual"))
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "private" })
+run("ggV:Nunya encrypt")
+local private = buffer()[1]
+vim.api.nvim_buf_set_name(0, child .. "/note.txt")
+run(":Nunya clear")
+run(":Nunya status")
+assert(info:find(project_key, 1, true) and not info:find("project phrase", 1, true))
+run("ggV:Nunya decrypt")
+assert(buffer()[1] == "private")
+local after_child = calls
+vim.cmd.enew({ bang = true })
+vim.api.nvim_buf_set_name(0, root .. "/project notes sibling")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { private })
+run("ggV:Nunya decrypt", "decryption failed")
+assert(buffer()[1] == private)
+local after_parent = calls
+assert(after_parent == after_child + 1)
+vim.api.nvim_buf_set_name(0, child .. "/other")
+run("ggV:Nunya decrypt")
+assert(buffer()[1] == "private" and calls == after_parent)
+vim.api.nvim_buf_set_name(0, root .. "-unrelated")
+run("ggV:Nunya encrypt", "Nunya password")
+assert(buffer()[1] == "private")
+
+vim.cmd.cd(child)
+run(":Nunya forget", "No passphrase saved")
+vim.cmd.cd(project)
+run(":Nunya forget")
+vim.api.nvim_buf_set_name(0, child .. "/other")
+run(":Nunya status")
+assert(info:find(root_key, 1, true) and not info:find(project_key, 1, true))
+vim.cmd.cd(root)
+run(":Nunya forget")
+assert(vim.deep_equal(entries(), vim.empty_dict()))
+run("ggV:Nunya decrypt", "Nunya password")
+
+-- Invalid JSON must never be echoed or overwritten.
+vim.fn.writefile({ "invalid secret" }, store)
+run("ggV:Nunya encrypt", "Invalid credentials")
+assert(not warning:find("invalid secret", 1, true))
+run(":Nunya forget", "Invalid credentials")
+assert(vim.fn.readfile(store)[1] == "invalid secret")
+vim.cmd.cd(original)
+vim.fn.delete(root, "rf")
 print("Nunya tests passed")

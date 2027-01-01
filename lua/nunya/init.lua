@@ -1,5 +1,5 @@
 local M = {}
-local session
+local manual, saved = nil, {}
 
 local function warn(message)
   vim.notify(message, vim.log.levels.WARN, { title = "Nunya" })
@@ -12,17 +12,50 @@ local function nunya(opts)
     if input == "" then
       return warn("Passphrase unchanged")
     end
-    session = require("nunya.crypto").prepare(input)
+    manual = require("nunya.crypto").prepare(input)
     return
   elseif opts.args == "clear" then
-    session = nil
+    manual, saved = nil, {}
+    return
+  elseif opts.args == "remember" or opts.args == "forget" then
+    local remember = opts.args == "remember"
+    if remember and not manual then
+      return warn("Run :Nunya password first")
+    end
+    local dir, err = require("nunya.credentials").update(remember and manual.phrase or nil)
+    if not dir then
+      return warn(err)
+    end
+    if not remember then
+      manual, saved = nil, {}
+    end
+    vim.notify((remember and "Saved passphrase for " or "Forgot passphrase for ") .. dir)
+    return
+  elseif opts.args == "status" then
+    if manual then
+      return vim.notify("Using the manual passphrase across buffers")
+    end
+    local dir, _, err = require("nunya.credentials").lookup()
+    if err then
+      return warn(err)
+    end
+    vim.notify(dir and "Using saved passphrase for " .. dir or "No matching passphrase")
     return
   elseif opts.args ~= "encrypt" and opts.args ~= "decrypt" then
-    return warn("Use password, clear, encrypt or decrypt")
+    return warn("Use password, remember, forget, status, clear, encrypt or decrypt")
   end
 
+  local session = manual
   if not session then
-    return warn("Run :Nunya password first")
+    local dir, phrase, err = require("nunya.credentials").lookup()
+    if not dir then
+      return warn(err or "Run :Nunya password first")
+    end
+    session = saved[dir]
+    if not session or session.phrase ~= phrase then
+      session = require("nunya.crypto").prepare(phrase)
+      saved[dir] = session
+    end
   end
   if not vim.bo.modifiable then
     return warn("Buffer is not modifiable")
@@ -95,7 +128,7 @@ local function complete(lead, line, pos)
   if not args or args:find("%s") then
     return {}
   end
-  local actions = { "password", "clear", "encrypt", "decrypt" }
+  local actions = { "password", "remember", "forget", "status", "clear", "encrypt", "decrypt" }
   if line:find("'<,'>", 1, true) then
     actions = { "encrypt", "decrypt" }
   end
@@ -109,7 +142,7 @@ function M.setup()
     nargs = 1,
     range = true,
     complete = complete,
-    desc = "Set or clear the session passphrase, encrypt or decrypt a selection",
+    desc = "Manage passphrases, encrypt or decrypt a selection",
   })
 end
 

@@ -1,8 +1,12 @@
 # nunya.nvim
 
-Buffer content encryption.
+Encrypt selected text in personal notes while leaving the rest of the file readable.
 
 Vibe-coded in Lua for Neovim 0.11+ with LuaJIT. No external dependencies.
+
+> **For low-stakes notes only.** Nunya aims to keep selected text private
+> if someone gets a copy of your files. The Lua cryptography is unaudited.
+> Use a dedicated secret manager for passwords and private keys.
 
 https://github.com/user-attachments/assets/80a499f5-3d99-4c0e-be4c-b1eeb0076945
 
@@ -27,58 +31,79 @@ Sample [lazy.nvim](https://github.com/folke/lazy.nvim) installation.
 
 ## Use
 
+**Re-encrypt before saving.** Nunya has no save hooks. Saving or autosaving
+a decrypted buffer writes plaintext to disk.
+
 | Command | What it does |
 | --- | --- |
-| `:Nunya password` | Prompts for a passphrase shared across buffers. |
-| `:Nunya encrypt` | Replaces a selection made with `v` or `V` with a `{nunya:…}` block. |
-| `:Nunya decrypt` | Restores the text. Press `va{` anywhere inside a block to select it first. |
-| `:Nunya clear` | Forgets the active passphrase and cached keys. Decrypted text stays in the buffer. |
+| `:Nunya password` | Opens a hidden prompt. The passphrase overrides saved entries across buffers. |
+| `:Nunya encrypt` | Replaces a `v` or `V` selection with a `{nunya:…}` block. |
+| `:Nunya decrypt` | Restores the text. Use `va{` inside a block to select it first. |
+| `:Nunya remember` | Saves the manual passphrase for the global working directory without overwriting existing entries. |
+| `:Nunya forget` | Removes that directory’s entry and clears cached sessions. |
+| `:Nunya status` | Shows the passphrase source for this buffer. |
+| `:Nunya clear` | Drops cached sessions and resumes automatic lookup. |
 
-Keep the `'<,'>` range Neovim inserts in Visual mode. Press `gv` to reselect
-the result, or `u` to undo a quick peek. Rectangular selections are unsupported.
+Keep the `'<,'>` range Neovim inserts in Visual mode. For a quick peek, press
+`u` immediately after decrypting. To keep Git diffs clean, use `gv:Nunya encrypt`
+on the unchanged text before decrypting another block. If Nunya warns that
+`gv` would include adjacent text, use `u` instead.
 
-Use `gv:Nunya encrypt` after decrypting an unchanged block to restore the same
-bytes and keep Git diffs clean. If Nunya warns that `gv` would include adjacent
-text, press `u` immediately to restore the block. For blocks with different
-salts, finish one round trip before decrypting the next block.
+## Saved passphrases
 
-**Re-encrypt before saving.** Nunya has no save hooks. Writing the buffer
-while a block is decrypted saves the plaintext, including when a plugin autosaves.
+The optional `:Nunya remember` command writes **plaintext passphrases** to
+`vim.fn.stdpath("state") .. "/nunya/nunya.json"`. Anyone who can read this
+file can use them. Keep it out of Git and shared backups. Nunya creates the
+directory with mode `0700` and the file with `0600` on Unix. Windows uses
+inherited permissions.
+
+Example for one project
+
+```vim
+:cd ~/dev/notes
+:Nunya password
+:Nunya remember
+:Nunya clear
+```
+
+After `:Nunya clear` or a restart, the closest saved directory containing
+the file wins. A project entry overrides a home directory entry. With no
+match, Nunya asks you to run `:Nunya password`.
+
+## Security considerations
+
+- **Passphrases.** Use a long, unique passphrase and the hidden prompt.
+  An inline passphrase can persist in command history and ShaDa. A typo can
+  encrypt new text under an unintended passphrase. Changing a saved entry
+  does not re-encrypt existing blocks.
+- **Editor access.** Plugins and attached language servers may see decrypted
+  text before you save. `:Nunya clear` leaves the buffer and undo history
+  intact and does not guarantee secure memory erasure.
+- **Local copies.** [Swap](https://neovim.io/doc/user/recover/) and
+  [persistent undo](https://neovim.io/doc/user/undo/) can retain plaintext.
+  To disable both for this buffer, run `:setlocal noswapfile noundofile`
+  before decrypting. This also disables swap-based crash recovery.
+- **Git history.** Check for earlier plaintext commits before publishing.
+  Encrypting a file leaves its history intact.
 
 ## How it works
 
-Each block wraps at 100 characters. Inside the braces, the Base64 payload
-contains three fields in order.
+Blocks wrap at 100 characters. The Base64 payload contains three fields.
 
 ```text
 public salt (16 bytes) | authentication tag (24 bytes) | ciphertext
 ```
 
-- **Salt.** When you set the passphrase, Nunya tries to authenticate the first
-  block in the buffer. It uses the most recently authenticated block’s salt
-  for writes across buffers. If none has been authenticated, it generates a
-  random salt for the session.
+- **Salt.** Nunya uses the most recently authenticated block’s salt in each
+  session, or generates a random salt if no block has been authenticated.
 - **Key derivation.** [PBKDF2-HMAC-SHA256](https://www.rfc-editor.org/rfc/rfc8018#section-5.2)
   derives a 32-byte master key from the passphrase and salt in 600,000 iterations.
   [HKDF-Expand](https://www.rfc-editor.org/rfc/rfc5869#section-2.3) with SHA-256
   expands it to a 64-byte key, cached per salt.
-- **Encryption.** [ChaCha-Daence](https://github.com/riastradh/daence) produces
-  the same block for the same text, passphrase and salt. Nunya authenticates
-  the text and the `nunya:` prefix plus salt before changing the buffer.
-  A wrong passphrase or damaged block leaves the buffer unchanged.
-
-## Privacy
-
-Nunya is an unaudited implementation for low-stakes personal notes.
-
-- Anyone who can read the file or Git history can see which blocks share a salt
-  and spot repeated text encrypted with the same passphrase and salt.
-- `:Nunya password` uses a hidden prompt. The inline form, `:Nunya password my phrase`,
-  puts the phrase in command history, which ShaDa can save across sessions.
-  `:Nunya clear` leaves that history intact.
-- [Swap](https://neovim.io/doc/user/recover/) and [persistent undo](https://neovim.io/doc/user/undo/)
-  can retain plaintext. Run `:setlocal noswapfile noundofile` before decrypting
-  if you can forgo crash recovery and persistent undo for that buffer.
+- **Encryption.** [ChaCha-Daence](https://eprint.iacr.org/2020/067) produces
+  identical blocks for the same text, passphrase and salt. This keeps Git
+  diffs clean but reveals repeated text. Failed authentication during
+  decryption leaves the buffer unchanged.
 
 ## Tests
 
